@@ -1,14 +1,14 @@
 /* دَوّرلي: عامل الخدمة لتشغيل الواجهة بدون إنترنت بعد أول فتح */
-const CACHE = 'dawwerli-v1';
+const CACHE = 'dawwerli-v3';
 const SHELL = [
   './',
   'index.html',
-  'css/styles.css',
-  'js/config.js',
-  'js/db.js',
-  'js/app.js',
+  'styles.css',
+  'config.js',
+  'db.js',
+  'app.js',
   'manifest.json',
-  'icons/icon.svg'
+  'icon.svg'
 ];
 
 self.addEventListener('install', event => {
