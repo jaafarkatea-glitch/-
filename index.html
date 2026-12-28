@@ -7,21 +7,31 @@
   <meta name="description" content="دَوّرلي: اطلب اللي تحتاجه، وخلي العروض تجيك">
   <title>دَوّرلي | DAWWERLI</title>
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="icons/icon.svg">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <main id="app"></main>
+  <main id="app"><p style="padding:24px;text-align:center;color:#16231F">جارٍ التحميل...</p></main>
+  <script>
+    window.addEventListener('error', function (e) {
+      var box = document.getElementById('app');
+      box.innerHTML = '<div style="padding:20px;direction:rtl;font-family:sans-serif;color:#B42318"><h2>حدث خطأ</h2><p>' + (e.message || 'خطأ غير معروف') + '</p><p>' + (e.filename || '') + ' : ' + (e.lineno || '') + '</p></div>';
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      var box = document.getElementById('app');
+      box.innerHTML = '<div style="padding:20px;direction:rtl;font-family:sans-serif;color:#B42318"><h2>حدث خطأ</h2><p>' + (e.reason && e.reason.message ? e.reason.message : String(e.reason)) + '</p></div>';
+    });
+  </script>
   <nav id="tabbar" class="tabbar" aria-label="القائمة الرئيسية" hidden></nav>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="js/config.js"></script>
-  <script src="js/db.js"></script>
-  <script src="js/app.js"></script>
+  <script src="config.js"></script>
+  <script src="db.js"></script>
+  <script src="app.js"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
