@@ -1,15 +1,16 @@
 (function () {
   'use strict';
 
-  /* ---------- أدوات مساعدة ---------- */
+  /* ---------- الإعدادات والأدوات ---------- */
   const C = window.DAWWERLI_CONFIG;
   const CATS = C.CATEGORIES;
   const COUNTRIES = C.COUNTRIES;
+  const sb = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY);
+
   const $ = (sel, root = document) => root.querySelector(sel);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[ch]));
-  const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   const fmt = t => new Date(t).toLocaleDateString('ar', { day: 'numeric', month: 'short', year: 'numeric' });
   const ago = t => {
     const m = Math.round((Date.now() - t) / 60000);
@@ -42,7 +43,7 @@
     t.textContent = msg;
     t.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
   }
 
   function compress(file) {
@@ -65,55 +66,75 @@
     });
   }
 
-  /* ---------- الحالة والتخزين ---------- */
-  const KEYS = ['users', 'requests', 'offers', 'reviews', 'favs', 'msgs', 'notes', 'reports', 'session', 'theme', 'seeded'];
-  const S = { users: [], requests: [], offers: [], reviews: [], favs: [], msgs: [], notes: [], reports: [], session: null, theme: 'auto', seeded: false };
+  /* ---------- الحالة ---------- */
+  const S = {
+    me: null, users: [], requests: [], offers: [], reviews: [],
+    favs: [], msgs: [], notes: [], reports: [], authMode: 'login', theme: 'auto'
+  };
+  const me = () => S.me;
+  const ts = v => (v ? Date.parse(v) : Date.now());
+  const num = v => (v === null || v === undefined ? null : Number(v));
+  const check = res => {
+    if (res.error) throw new Error(res.error.message);
+    return res.data;
+  };
 
-  async function load() {
-    for (const k of KEYS) {
-      const v = await DB.get(k);
-      if (v !== null) S[k] = v;
+  const mapUser = p => ({ id: p.id, name: p.name, role: p.role, country: p.country, city: p.city, shop: p.shop || '', shopDesc: p.shop_desc || '', shopImg: p.shop_img || '', cats: p.cats || [], blocked: !!p.blocked });
+  const mapReq = r => ({ id: r.id, userId: r.user_id, title: r.title, desc: r.description, cat: r.category, country: r.country, city: r.city, budget: num(r.budget), status: r.status, images: r.images || [], createdAt: ts(r.created_at), acceptedOfferId: r.accepted_offer_id });
+  const mapOffer = o => ({ id: o.id, requestId: o.request_id, merchantId: o.merchant_id, price: Number(o.price), note: o.note || '', status: o.status, createdAt: ts(o.created_at) });
+  const mapReview = v => ({ id: v.id, merchantId: v.merchant_id, userId: v.user_id, stars: v.stars, text: v.body || '', createdAt: ts(v.created_at) });
+  const mapMsg = m => ({ id: m.id, requestId: m.request_id, merchantId: m.merchant_id, fromId: m.sender_id, text: m.body, createdAt: ts(m.created_at) });
+  const mapNote = n => ({ id: n.id, to: n.user_id, text: n.body, read: n.is_read, createdAt: ts(n.created_at) });
+  const mapReport = r => ({ id: r.id, type: r.target_type, targetId: r.target_id, status: r.status, createdAt: ts(r.created_at) });
+
+  async function loadMe() {
+    const { data } = await sb.auth.getSession();
+    if (!data.session) { S.me = null; return; }
+    const p = check(await sb.from('profiles').select('*').eq('id', data.session.user.id).maybeSingle());
+    S.me = p ? mapUser(p) : null;
+  }
+
+  async function loadAll() {
+    if (!S.me) return;
+    const [users, reqs, offers, revs, favs, msgs, notes] = await Promise.all([
+      sb.from('profiles').select('*'),
+      sb.from('requests').select('*').order('created_at', { ascending: false }),
+      sb.from('offers').select('*'),
+      sb.from('reviews').select('*'),
+      sb.from('favorites').select('*').eq('user_id', S.me.id),
+      sb.from('messages').select('*').order('created_at'),
+      sb.from('notifications').select('*').order('created_at', { ascending: false })
+    ]);
+    S.users = check(users).map(mapUser);
+    S.requests = check(reqs).map(mapReq);
+    S.offers = check(offers).map(mapOffer);
+    S.reviews = check(revs).map(mapReview);
+    S.favs = check(favs).map(f => f.target_id);
+    S.msgs = check(msgs).map(mapMsg);
+    S.notes = check(notes).map(mapNote);
+    S.reports = [];
+    if (S.me.role === 'admin') {
+      S.reports = check(await sb.from('reports').select('*').order('created_at', { ascending: false })).map(mapReport);
     }
-    if (!S.seeded) await seed();
-    applyTheme();
+    S.me = S.users.find(u => u.id === S.me.id) || S.me;
   }
 
-  const save = (...keys) => Promise.all(keys.map(k => DB.set(k, S[k])));
-
-  function seed() {
-    const now = Date.now();
-    const h = 3600e3;
-    S.users = [
-      { id: 'm1', name: 'ورشة النور', role: 'merchant', country: 'EG', city: 'القاهرة', shop: 'النور للسيارات', shopDesc: 'قطع غيار أصلية وبديلة لأغلب الماركات.', cats: [CATS[1]], demo: true },
-      { id: 'm2', name: 'أحمد', role: 'merchant', country: 'EG', city: 'القاهرة', shop: 'عالم الإلكترونيات', shopDesc: 'هواتف مستعملة ومجددة بضمان.', cats: [CATS[0], CATS[3]], demo: true },
-      { id: 'm3', name: 'سارة', role: 'merchant', country: 'EG', city: 'الجيزة', shop: 'أثاث سارة', shopDesc: 'أثاث مستعمل بحالة ممتازة.', cats: [CATS[3]], demo: true },
-      { id: 'u1', name: 'محمد', role: 'user', country: 'EG', city: 'القاهرة', demo: true }
-    ];
-    S.requests = [
-      { id: 'r1', userId: 'u1', title: 'أبحث عن iPhone 13 مستعمل', desc: 'سعة 128 جيجا بحالة جيدة، بدون خدوش كبيرة، وبطارية فوق 85٪.', cat: CATS[0], country: 'EG', city: 'القاهرة', budget: 12000, status: 'open', images: [], createdAt: now - 2 * h },
-      { id: 'r2', userId: 'u1', title: 'فلتر زيت لسيارة تويوتا كورولا 2015', desc: 'فلتر زيت أصلي أو بديل جيد. اذكر السعر والتوافر.', cat: CATS[1], country: 'EG', city: 'القاهرة', budget: null, status: 'open', images: [], createdAt: now - 26 * h },
-      { id: 'r3', userId: 'u1', title: 'كنبة زاوية مستعملة', desc: 'كنبة زاوية بحالة جيدة لغرفة معيشة، مع توصيل داخل الجيزة.', cat: CATS[3], country: 'EG', city: 'الجيزة', budget: 8000, status: 'open', images: [], createdAt: now - 50 * h }
-    ];
-    S.offers = [
-      { id: 'o1', requestId: 'r1', merchantId: 'm2', price: 11200, note: 'مجدد بضمان 3 شهور', status: 'active', createdAt: now - h },
-      { id: 'o2', requestId: 'r2', merchantId: 'm1', price: 450, note: 'أصلي ومتوفر', status: 'active', createdAt: now - 5 * h }
-    ];
-    S.reviews = [{ id: 'v1', merchantId: 'm1', userId: 'u1', stars: 5, text: 'تعامل محترم وسعر مناسب.', createdAt: now - 3 * 24 * h }];
-    S.notes = [];
-    S.seeded = true;
-    return save(...KEYS);
-  }
-
-  const me = () => (S.session ? S.users.find(u => u.id === S.session) : null);
   const avgRating = id => {
     const list = S.reviews.filter(v => v.merchantId === id);
     return list.length ? list.reduce((s, v) => s + v.stars, 0) / list.length : 0;
   };
-  const notify = (to, text) => S.notes.unshift({ id: uid(), to, text, createdAt: Date.now(), read: false });
-  const unreadCount = () => {
-    const u = me();
-    return u ? S.notes.filter(n => n.to === u.id && !n.read).length : 0;
-  };
+  const unreadCount = () => (S.me ? S.notes.filter(n => n.to === S.me.id && !n.read).length : 0);
+
+  // تنفيذ عملية ثم تحديث البيانات وإعادة الرسم
+  async function act(fn) {
+    try {
+      await fn();
+      await loadAll();
+      route();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
 
   function applyTheme() {
     document.documentElement.dataset.theme = S.theme === 'auto' ? '' : S.theme;
@@ -165,12 +186,12 @@
             <span class="muted">${count} عرض نشط</span>
           </div>
         </a>
-        <button type="button" class="icon-btn ${fav ? 'on' : ''}" data-act="fav" data-id="${r.id}" aria-label="${fav ? 'إزالة من المفضلة' : 'إضافة للمفضلة'}">${ic('heart')}</button>
+        <button type="button" class="icon-btn ${fav ? 'on' : ''}" data-act="fav" data-id="${r.id}" aria-label="المفضلة">${ic('heart')}</button>
       </article>`;
   }
 
   function offerCard(o, r, owner) {
-    const m = S.users.find(x => x.id === o.merchantId) || { name: 'تاجر' };
+    const m = S.users.find(x => x.id === o.merchantId) || { name: 'تاجر', shop: '' };
     const rating = avgRating(m.id);
     const min = S.offers.filter(x => x.requestId === r.id && x.status === 'active').reduce((a, x) => Math.min(a, x.price), Infinity);
     const isBest = o.status === 'active' && o.price === min;
@@ -220,37 +241,42 @@
   }
 
   function notFound() {
-    render(`${emptyState('الصفحة غير متوفرة', 'ربما انتهت صلاحية الرابط أو لا تملك صلاحية عرضها.')}<div class="center"><a class="btn ghost" href="#/home">العودة للرئيسية</a></div>`);
+    render(`${emptyState('الصفحة غير متوفرة', 'ربما الرابط غير صحيح أو لا تملك صلاحية عرضها.')}<div class="center"><a class="btn ghost" href="#/home">العودة للرئيسية</a></div>`);
   }
 
   /* ---------- الشاشات ---------- */
   function viewSplash() {
     $('#app').innerHTML = `<section class="splash"><div class="logo">${LOGO}</div><h1>${C.APP_NAME}</h1><p>${C.SLOGAN}</p></section>`;
     $('#tabbar').hidden = true;
-    const u = me();
     setTimeout(() => {
       if (location.hash !== '#/splash') return;
+      const u = me();
       go(!u ? '#/auth' : (!u.country ? '#/onboarding' : '#/home'));
-    }, 1100);
+    }, 900);
   }
 
   function viewAuth() {
+    const signup = S.authMode === 'signup';
     render(`
       <section class="auth">
         <div class="brand-mark">${LOGO}</div>
         <h1>أهلاً بك في ${C.APP_NAME}</h1>
         <p class="lead">${C.SLOGAN}</p>
+        <div class="row">
+          <button type="button" class="btn ${signup ? 'ghost' : 'primary'}" data-act="authMode" data-mode="login">تسجيل دخول</button>
+          <button type="button" class="btn ${signup ? 'primary' : 'ghost'}" data-act="authMode" data-mode="signup">حساب جديد</button>
+        </div>
         <form class="stack" data-form="auth">
-          <label>الاسم
-            <input name="name" required minlength="2" maxlength="40" autocomplete="name">
-          </label>
-          <fieldset class="seg">
-            <legend>أنا</legend>
-            <label class="choice"><input type="radio" name="role" value="user" checked><span>عميل: أطلب وأقارن العروض</span></label>
-            <label class="choice"><input type="radio" name="role" value="merchant"><span>تاجر أو صاحب مهنة: أرسل عروضي</span></label>
-          </fieldset>
-          <button class="btn primary" type="submit">متابعة</button>
-          <p class="note">هذا تسجيل تجريبي محفوظ على هذا الجهاز فقط ولا يراه أي مستخدم آخر. عند ربط Supabase سيُستبدل بتسجيل حقيقي بالبريد أو الهاتف.</p>
+          ${signup ? `<label>الاسم<input name="name" required minlength="2" maxlength="40" autocomplete="name"></label>` : ''}
+          <label>البريد الإلكتروني<input name="email" type="email" required autocomplete="email"></label>
+          <label>كلمة المرور (6 أحرف على الأقل)<input name="password" type="password" required minlength="6" autocomplete="${signup ? 'new-password' : 'current-password'}"></label>
+          ${signup ? `
+            <fieldset class="seg">
+              <legend>أنا</legend>
+              <label class="choice"><input type="radio" name="role" value="user" checked><span>عميل: أطلب وأقارن العروض</span></label>
+              <label class="choice"><input type="radio" name="role" value="merchant"><span>تاجر أو صاحب مهنة: أرسل عروضي</span></label>
+            </fieldset>` : ''}
+          <button class="btn primary" type="submit">${signup ? 'إنشاء الحساب' : 'دخول'}</button>
         </form>
       </section>`);
   }
@@ -285,7 +311,6 @@
         <h1>ماذا تحتاج اليوم؟</h1>
         <a class="search-bar" href="#/search">${ic('search')}<span>ابحث في الطلبات</span></a>
       </header>
-      <div class="demo-note">وضع تجريبي: البيانات محفوظة على هذا الجهاز فقط. عند ربط Supabase تصبح الطلبات مشتركة بين المستخدمين.</div>
       <h2>التصنيفات</h2>
       <div class="chips">${CATS.map(c => `<a class="chip" href="#/search?cat=${encodeURIComponent(c)}">${esc(c)}</a>`).join('')}</div>
       <h2>أحدث الطلبات في ${esc(country(u.country).name)}</h2>
@@ -299,14 +324,14 @@
     const u = me();
     let list;
     if (u.role === 'merchant') {
-      list = S.requests.filter(r => r.country === u.country && r.status === 'open' && (!u.cats || !u.cats.length || u.cats.includes(r.cat)));
+      list = S.requests.filter(r => r.country === u.country && r.status === 'open' && (!u.cats.length || u.cats.includes(r.cat)));
     } else {
       list = S.requests.filter(r => r.userId === u.id);
     }
     list.sort((a, b) => b.createdAt - a.createdAt);
     render(`
       <h1>${u.role === 'merchant' ? 'طلبات تناسب نشاطك' : 'طلباتي'}</h1>
-      ${u.role === 'merchant' && (!u.cats || !u.cats.length) ? '<p class="note">أضف تصنيفات نشاطك من حسابي لتظهر لك الطلبات الأنسب.</p>' : ''}
+      ${u.role === 'merchant' && !u.cats.length ? '<p class="note">أضف تصنيفات نشاطك من حسابي لتظهر لك الطلبات الأنسب.</p>' : ''}
       ${list.length
         ? `<div class="list">${list.map(reqCard).join('')}</div>`
         : emptyState(u.role === 'merchant' ? 'لا توجد طلبات مناسبة الآن' : 'لم تنشر أي طلب بعد', u.role === 'merchant' ? 'ستظهر الطلبات الجديدة هنا.' : 'انشر طلبك الأول من زر "طلب جديد".')}
@@ -323,7 +348,7 @@
           <label>عنوان الطلب
             <input name="title" maxlength="120" required placeholder="مثال: أبحث عن Samsung A54 مستعمل">
           </label>
-          <label>شرح تفصيلي
+          <label>شرح تفصيلي (10 أحرف على الأقل)
             <textarea name="desc" rows="5" maxlength="1500" required placeholder="اذكر المواصفات والحالة والكمية وأي تفاصيل تساعد التجار"></textarea>
           </label>
           <label>التصنيف
@@ -353,14 +378,10 @@
     const r = S.requests.find(x => x.id === id);
     if (!r) return notFound();
     const owner = r.userId === u.id;
-    const offers = S.offers
-      .filter(o => o.requestId === id && o.status !== 'withdrawn')
-      .sort((a, b) => a.price - b.price);
+    const offers = S.offers.filter(o => o.requestId === id && o.status !== 'withdrawn').sort((a, b) => a.price - b.price);
     const myOffer = S.offers.find(o => o.requestId === id && o.merchantId === u.id && o.status !== 'withdrawn');
     const fav = S.favs.includes(id);
     const activeCount = offers.filter(o => o.status === 'active').length;
-    const owners = S.users.find(x => x.id === r.userId);
-
     render(`
       <article class="detail">
         <div class="row wrap">
@@ -370,22 +391,19 @@
         <h1>${esc(r.title)}</h1>
         <p class="meta">${esc(country(r.country).name)} · ${esc(r.city)} · ${ago(r.createdAt)}${r.budget ? ` · الميزانية ${r.budget} ${cur(r.country)}` : ''}</p>
         <p class="desc">${esc(r.desc)}</p>
-        ${r.images && r.images.length ? `<div class="gallery">${r.images.map((src, i) => `<img src="${src}" alt="صورة ${i + 1} للطلب" loading="lazy">`).join('')}</div>` : ''}
+        ${r.images.length ? `<div class="gallery">${r.images.map((src, i) => `<img src="${src}" alt="صورة ${i + 1} للطلب" loading="lazy">`).join('')}</div>` : ''}
         <div class="row wrap actions">
           ${owner && r.status !== 'closed' ? `<button type="button" class="btn ghost small" data-act="closeReq" data-id="${r.id}">إغلاق الطلب</button>` : ''}
           ${owner && activeCount ? `<a class="btn ghost small" href="#/compare/${r.id}">مقارنة العروض</a>` : ''}
-          ${!owner ? `<button type="button" class="btn ghost small" data-act="report" data-type="request" data-id="${r.id}">إبلاغ</button>` : ''}
+          ${!owner ? `<button type="button" class="btn ghost small" data-act="report" data-id="${r.id}">إبلاغ</button>` : ''}
           <button type="button" class="icon-btn ${fav ? 'on' : ''}" data-act="fav" data-id="${r.id}" aria-label="المفضلة">${ic('heart')}</button>
         </div>
-
         ${owner ? `
           <h2>العروض (${activeCount} نشط)</h2>
           ${offers.length ? `<div class="list">${offers.map(o => offerCard(o, r, true)).join('')}</div>`
-            : emptyState('لم تصل عروض بعد', 'ستظهر العروض هنا فور إرسالها من التجار.')}
-          <p class="muted small">صاحب الطلب: ${esc(owners ? owners.name : 'مستخدم')}</p>` : ''}
-
+            : emptyState('لم تصل عروض بعد', 'ستظهر العروض هنا فور إرسالها من التجار.')}` : ''}
         ${!owner && u.role === 'merchant' ? merchantOfferBox(r, myOffer) : ''}
-        ${!owner && u.role === 'user' ? `<p class="muted">عدد العروض النشطة: ${activeCount}. تظهر الأسعار لصاحب الطلب فقط.</p>` : ''}
+        ${!owner && u.role === 'user' ? `<p class="muted">عدد العروض النشطة: ${activeCount}. الأسعار تظهر لصاحب الطلب فقط.</p>` : ''}
       </article>`, 'requests');
   }
 
@@ -411,8 +429,8 @@
     const isOwner = u.id === r.userId;
     if (isOwner && !S.offers.some(o => o.requestId === rid && o.merchantId === mid)) return notFound();
     if (!isOwner && u.id !== mid) return notFound();
-    const m = S.users.find(x => x.id === mid) || { name: 'تاجر' };
-    const thread = S.msgs.filter(x => x.requestId === rid && x.merchantId === mid).sort((a, b) => a.createdAt - b.createdAt);
+    const m = S.users.find(x => x.id === mid) || { name: 'تاجر', shop: '' };
+    const thread = S.msgs.filter(x => x.requestId === rid && x.merchantId === mid);
     render(`
       <section class="chat">
         <header class="row between">
@@ -440,8 +458,6 @@
     const u = me();
     const list = S.notes.filter(n => n.to === u.id).sort((a, b) => b.createdAt - a.createdAt);
     const unread = new Set(list.filter(n => !n.read).map(n => n.id));
-    list.forEach(n => { n.read = true; });
-    save('notes');
     render(`
       <h1>الإشعارات</h1>
       ${list.length
@@ -450,8 +466,11 @@
               <p>${esc(n.text)}</p>
               <small class="muted">${ago(n.createdAt)}</small>
             </div>`).join('')}</div>`
-        : emptyState('لا توجد إشعارات', 'ستصلك تنبيهات العروض والرسائل هنا.')}
+        : emptyState('لا توجد إشعارات', 'ستصلك تنبيهات العروض هنا.')}
     `, 'notifications');
+    if (unread.size) {
+      sb.from('notifications').update({ is_read: true }).in('id', [...unread]).then(() => { list.forEach(n => { n.read = true; }); });
+    }
   }
 
   function viewProfile() {
@@ -466,30 +485,27 @@
             <p class="muted">${isM ? 'تاجر' : 'عميل'} · ${esc(country(u.country).name)} · ${esc(u.city)}</p>
           </div>
         </div>
-
         <form class="stack card-pad" data-form="profile">
           <label>الاسم
             <input name="name" value="${esc(u.name)}" maxlength="40" required>
           </label>
           ${isM ? `
             <label>اسم المحل أو النشاط
-              <input name="shop" value="${esc(u.shop || '')}" maxlength="80">
+              <input name="shop" value="${esc(u.shop)}" maxlength="80">
             </label>
             <label>وصف المحل
-              <textarea name="shopDesc" rows="3" maxlength="400">${esc(u.shopDesc || '')}</textarea>
+              <textarea name="shopDesc" rows="3" maxlength="400">${esc(u.shopDesc)}</textarea>
             </label>
             <label>صورة المحل
               <input name="shopImg" type="file" accept="image/*">
             </label>
             <fieldset class="checks">
               <legend>تصنيفات نشاطك</legend>
-              ${CATS.map(c => `<label class="check"><input type="checkbox" name="cats" value="${esc(c)}" ${u.cats && u.cats.includes(c) ? 'checked' : ''}><span>${esc(c)}</span></label>`).join('')}
+              ${CATS.map(c => `<label class="check"><input type="checkbox" name="cats" value="${esc(c)}" ${u.cats.includes(c) ? 'checked' : ''}><span>${esc(c)}</span></label>`).join('')}
             </fieldset>` : ''}
           <button class="btn primary" type="submit">حفظ التعديلات</button>
         </form>
-
         ${isM ? `<a class="btn ghost" href="#/merchant/${u.id}">عرض صفحتي التجارية</a>` : ''}
-
         <div class="card-pad">
           <h3>المظهر</h3>
           <div class="row wrap">
@@ -498,14 +514,12 @@
             <button type="button" class="btn ghost small" data-act="theme" data-mode="auto">تلقائي</button>
           </div>
         </div>
-
         <div class="card-pad stack">
           <h3>الحساب</h3>
           <a class="btn ghost" href="#/favorites">المفضلة</a>
           <a class="btn ghost" href="#/subscriptions">الاشتراكات</a>
           ${u.role === 'admin' ? '<a class="btn ghost" href="#/admin">لوحة الإدارة</a>' : ''}
-          <button type="button" class="btn ghost" data-act="logout">تسجيل الخروج</button>
-          <button type="button" class="btn danger" data-act="wipe">مسح كل البيانات على هذا الجهاز</button>
+          <button type="button" class="btn danger" data-act="logout">تسجيل الخروج</button>
         </div>
       </section>`, 'profile');
   }
@@ -537,10 +551,9 @@
           <div><b>${deals}</b><span>صفقات مقبولة</span></div>
         </div>
         <div class="row between wrap">
-          <span class="muted">${esc((m.cats || []).join('، ') || 'بدون تصنيفات')}</span>
+          <span class="muted">${esc(m.cats.join('، ') || 'بدون تصنيفات')}</span>
           <button type="button" class="icon-btn ${fav ? 'on' : ''}" data-act="fav" data-id="${m.id}" aria-label="المفضلة">${ic('heart')}</button>
         </div>
-
         <h2>التقييمات</h2>
         ${canReview ? `
           <form class="stack card-pad" data-form="review">
@@ -572,11 +585,22 @@
     const city = q.get('city') || '';
     const max = Number(q.get('max')) || 0;
     let list = S.requests.filter(r => r.country === u.country && r.status === 'open');
-    if (term) list = list.filter(r => (r.title + ' ' + r.desc).toLowerCase().includes(term));
     if (cat) list = list.filter(r => r.cat === cat);
     if (city) list = list.filter(r => r.city === city);
     if (max) list = list.filter(r => r.budget && r.budget <= max);
-    list.sort((a, b) => b.createdAt - a.createdAt);
+    const words = term.split(/\s+/).filter(w => w.length > 1);
+    if (words.length) {
+      list = list
+        .map(r => {
+          const text = (r.title + ' ' + r.desc + ' ' + r.cat).toLowerCase();
+          return { r, score: words.filter(w => text.includes(w)).length };
+        })
+        .filter(x => x.score > 0)
+        .sort((a, b) => b.score - a.score || b.r.createdAt - a.r.createdAt)
+        .map(x => x.r);
+    } else {
+      list.sort((a, b) => b.createdAt - a.createdAt);
+    }
     const c = country(u.country);
     render(`
       <h1>البحث المتقدم</h1>
@@ -608,7 +632,7 @@
     render(`
       <h1>المفضلة</h1>
       <h2>طلبات</h2>
-      ${reqs.length ? `<div class="list">${reqs.map(reqCard).join('')}</div>` : emptyState('لا توجد طلبات محفوظة', 'احفظ الطلبات التي تهمك بالضغط على القلب.')}
+      ${reqs.length ? `<div class="list">${reqs.map(reqCard).join('')}</div>` : emptyState('لا توجد طلبات محفوظة', 'احفظ الطلبات بالضغط على القلب.')}
       <h2>تجار</h2>
       ${mers.length ? `<div class="list">${mers.map(m => `<a class="card" href="#/merchant/${m.id}"><strong>${esc(m.shop || m.name)}</strong><p class="meta">${esc(m.city)}</p></a>`).join('')}</div>` : emptyState('لا يوجد تجار محفوظون')}
     `, 'profile');
@@ -623,7 +647,7 @@
     ];
     render(`
       <h1>الاشتراكات</h1>
-      <p class="note">لا توجد أي عملية دفع أو رسوم في هذا الإصدار. هذه الصفحة تجهّز الخطط فقط، وستُفعّل لاحقاً دون إعادة بناء التطبيق.</p>
+      <p class="note">لا توجد أي عملية دفع أو رسوم في هذا الإصدار. الخطط جاهزة للتفعيل لاحقاً دون إعادة بناء التطبيق.</p>
       <div class="list">
         ${plans.map(([name, price, desc]) => `
           <div class="card-pad plan">
@@ -637,7 +661,7 @@
   function viewAdmin() {
     const u = me();
     if (u.role !== 'admin') {
-      render(`<h1>لوحة الإدارة</h1>${emptyState('هذه الصفحة للمدير فقط', 'يُعيَّن دور المدير من قاعدة Supabase مباشرة، ولا يمكن تعيينه من داخل التطبيق.')}`, 'profile');
+      render(`<h1>لوحة الإدارة</h1>${emptyState('هذه الصفحة للمدير فقط', 'يُعيَّن دور المدير من قاعدة Supabase مباشرة.')}`, 'profile');
       return;
     }
     const open = S.reports.filter(r => r.status === 'open');
@@ -652,17 +676,9 @@
       <h2>البلاغات المفتوحة</h2>
       ${open.length ? `<div class="list">${open.map(rep => {
         const req = S.requests.find(r => r.id === rep.targetId);
-        return `
-          <div class="card">
-            <p><strong>${rep.type === 'request' ? 'بلاغ على طلب' : 'بلاغ على حساب'}</strong></p>
-            <p class="meta">${req ? esc(req.title) : 'عنصر محذوف'} · ${ago(rep.createdAt)}</p>
-            <div class="row wrap">
-              <button type="button" class="btn small danger" data-act="adminBlock" data-id="${rep.id}">حظر صاحب المحتوى</button>
-              ${req ? `<button type="button" class="btn small ghost" data-act="adminClose" data-id="${req.id}">إغلاق الطلب</button>` : ''}
-              <button type="button" class="btn small ghost" data-act="adminDismiss" data-id="${rep.id}">تجاهل البلاغ</button>
-            </div>
-          </div>`;
+        return `<div class="card"><p><strong>بلاغ على طلب</strong></p><p class="meta">${req ? esc(req.title) : 'عنصر محذوف'} · ${ago(rep.createdAt)}</p></div>`;
       }).join('')}</div>` : emptyState('لا توجد بلاغات مفتوحة')}
+      <p class="note">إجراءات الحظر وإغلاق الطلبات من المدير تتم من لوحة Supabase حالياً.</p>
     `, 'profile');
   }
 
@@ -702,130 +718,96 @@
     go('#/home');
   }
 
-  /* ---------- الإجراءات (أزرار) ---------- */
+  /* ---------- الإجراءات (الأزرار) ---------- */
   const ACT = {
-    fav({ id }) {
-      S.favs = S.favs.includes(id) ? S.favs.filter(x => x !== id) : [...S.favs, id];
-      save('favs');
-      route();
+    authMode({ mode }) {
+      S.authMode = mode;
+      viewAuth();
     },
-    logout() {
-      S.session = null;
-      save('session');
+    fav({ id }) {
+      const isFav = S.favs.includes(id);
+      act(async () => {
+        if (isFav) check(await sb.from('favorites').delete().eq('user_id', me().id).eq('target_id', id));
+        else check(await sb.from('favorites').insert({ user_id: me().id, target_id: id }));
+      });
+    },
+    accept({ id }) {
+      const o = S.offers.find(x => x.id === id);
+      if (!o) return;
+      act(async () => {
+        check(await sb.from('offers').update({ status: 'accepted' }).eq('id', id));
+        check(await sb.from('offers').update({ status: 'rejected' }).eq('request_id', o.requestId).eq('status', 'active').neq('id', id));
+        check(await sb.from('requests').update({ status: 'accepted', accepted_offer_id: id }).eq('id', o.requestId));
+        toast('تم قبول العرض');
+      });
+    },
+    reject({ id }) {
+      act(async () => {
+        check(await sb.from('offers').update({ status: 'rejected' }).eq('id', id));
+        toast('تم رفض العرض');
+      });
+    },
+    withdraw({ id }) {
+      act(async () => {
+        check(await sb.from('offers').update({ status: 'withdrawn' }).eq('id', id));
+        toast('تم سحب العرض');
+      });
+    },
+    closeReq({ id }) {
+      act(async () => {
+        check(await sb.from('requests').update({ status: 'closed' }).eq('id', id));
+        toast('تم إغلاق الطلب');
+      });
+    },
+    report({ id }) {
+      act(async () => {
+        check(await sb.from('reports').insert({ reporter_id: me().id, target_type: 'request', target_id: id }));
+        toast('تم إرسال البلاغ. سيراجعه فريق الإدارة.');
+      });
+    },
+    async logout() {
+      await sb.auth.signOut();
+      S.me = null;
+      S.users = []; S.requests = []; S.offers = []; S.reviews = []; S.favs = []; S.msgs = []; S.notes = []; S.reports = [];
       go('#/auth');
     },
     theme({ mode }) {
       S.theme = mode;
       applyTheme();
-      save('theme');
       route();
-    },
-    accept({ id }) {
-      const o = S.offers.find(x => x.id === id);
-      const r = o && S.requests.find(x => x.id === o.requestId);
-      if (!r || r.userId !== me().id || r.status !== 'open') return;
-      o.status = 'accepted';
-      S.offers.forEach(x => {
-        if (x.requestId === r.id && x.id !== o.id && x.status === 'active') {
-          x.status = 'rejected';
-          notify(x.merchantId, `لم يُقبل عرضك على: ${r.title}`);
-        }
-      });
-      r.status = 'accepted';
-      r.acceptedOfferId = o.id;
-      notify(o.merchantId, `تم قبول عرضك على: ${r.title}`);
-      save('offers', 'requests', 'notes');
-      toast('تم قبول العرض');
-      route();
-    },
-    reject({ id }) {
-      const o = S.offers.find(x => x.id === id);
-      const r = o && S.requests.find(x => x.id === o.requestId);
-      if (!r || r.userId !== me().id) return;
-      o.status = 'rejected';
-      notify(o.merchantId, `تم رفض عرضك على: ${r.title}`);
-      save('offers', 'notes');
-      toast('تم رفض العرض');
-      route();
-    },
-    withdraw({ id }) {
-      const o = S.offers.find(x => x.id === id);
-      if (!o || o.merchantId !== me().id || o.status !== 'active') return;
-      o.status = 'withdrawn';
-      save('offers');
-      toast('تم سحب العرض');
-      route();
-    },
-    closeReq({ id }) {
-      const r = S.requests.find(x => x.id === id);
-      if (!r || r.userId !== me().id) return;
-      r.status = 'closed';
-      save('requests');
-      toast('تم إغلاق الطلب');
-      route();
-    },
-    report({ type, id }) {
-      if (!me()) return;
-      S.reports.push({ id: uid(), type, targetId: id, reporterId: me().id, createdAt: Date.now(), status: 'open' });
-      save('reports');
-      toast('تم إرسال البلاغ. سيراجعه فريق الإدارة.');
-    },
-    adminDismiss({ id }) {
-      if (me().role !== 'admin') return;
-      const rep = S.reports.find(x => x.id === id);
-      if (rep) rep.status = 'dismissed';
-      save('reports');
-      route();
-    },
-    adminBlock({ id }) {
-      if (me().role !== 'admin') return;
-      const rep = S.reports.find(x => x.id === id);
-      if (!rep) return;
-      const req = rep.type === 'request' ? S.requests.find(r => r.id === rep.targetId) : null;
-      const target = S.users.find(x => x.id === (req ? req.userId : rep.targetId));
-      if (target && target.role !== 'admin') target.blocked = true;
-      rep.status = 'resolved';
-      save('users', 'reports');
-      toast('تم حظر الحساب');
-      route();
-    },
-    adminClose({ id }) {
-      if (me().role !== 'admin') return;
-      const r = S.requests.find(x => x.id === id);
-      if (r) r.status = 'closed';
-      save('requests');
-      toast('تم إغلاق الطلب');
-      route();
-    },
-    async wipe() {
-      if (!confirm('سيتم حذف كل البيانات المحفوظة على هذا الجهاز، ولا يمكن التراجع. هل تريد المتابعة؟')) return;
-      await DB.clear();
-      location.hash = '#/splash';
-      location.reload();
     }
   };
 
   /* ---------- النماذج ---------- */
   const FORM = {
-    auth(f, fd) {
-      const name = String(fd.get('name') || '').trim();
-      const role = fd.get('role') === 'merchant' ? 'merchant' : 'user';
-      if (name.length < 2) return toast('اكتب اسمك (حرفان على الأقل)');
-      const u = { id: uid(), name, role, country: null, city: null, demo: false };
-      if (role === 'merchant') { u.shop = ''; u.shopDesc = ''; u.cats = []; }
-      S.users.push(u);
-      S.session = u.id;
-      save('users', 'session').then(() => go('#/onboarding'));
+    async auth(f, fd) {
+      const email = String(fd.get('email') || '').trim();
+      const password = String(fd.get('password') || '');
+      if (S.authMode === 'signup') {
+        const name = String(fd.get('name') || '').trim();
+        if (name.length < 2) return toast('اكتب اسمك (حرفان على الأقل)');
+        const role = fd.get('role') === 'merchant' ? 'merchant' : 'user';
+        const { data, error } = await sb.auth.signUp({ email, password });
+        if (error) return toast(error.message);
+        if (!data.session) return toast('أوقف تأكيد البريد من Supabase: Authentication ← Providers ← Email');
+        check(await sb.from('profiles').insert({ id: data.user.id, name, role }));
+      } else {
+        const { error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) return toast('البريد أو كلمة المرور غير صحيحة');
+      }
+      await loadMe();
+      await loadAll();
+      go('#/home');
     },
-    onboard(f, fd) {
-      const u = me();
+    async onboard(f, fd) {
       const code = fd.get('country');
       const c = country(code);
       const city = String(fd.get('city') || '');
       if (!c || !c.cities.includes(city)) return toast('اختر دولة ومدينة صحيحتين');
-      u.country = code;
-      u.city = city;
-      save('users').then(() => go('#/home'));
+      check(await sb.from('profiles').update({ country: code, city }).eq('id', me().id));
+      await loadMe();
+      await loadAll();
+      go('#/home');
     },
     async newReq(f, fd) {
       const u = me();
@@ -833,7 +815,7 @@
       const title = String(fd.get('title') || '').trim();
       const desc = String(fd.get('desc') || '').trim();
       if (title.length < 4) return toast('عنوان الطلب قصير جداً');
-      if (desc.length < 10) return toast('اشرح ما تحتاجه بالتفصيل (10 أحرف على الأقل)');
+      if (desc.length < 10) return toast('اشرح ما تحتاجه (10 أحرف على الأقل)');
       const rawBudget = String(fd.get('budget') || '').trim();
       const budget = rawBudget ? Number(rawBudget) : null;
       if (budget !== null && !(budget > 0)) return toast('الميزانية يجب أن تكون رقماً موجباً');
@@ -842,17 +824,16 @@
       for (const file of files) {
         try { images.push(await compress(file)); } catch (e) { toast(e.message); }
       }
-      const r = {
-        id: uid(), userId: u.id, title, desc,
-        cat: String(fd.get('cat')), country: String(fd.get('country')), city: String(fd.get('city')),
-        budget, status: 'open', images, createdAt: Date.now()
-      };
-      S.requests.unshift(r);
-      await save('requests');
+      const r = check(await sb.from('requests').insert({
+        user_id: u.id, title, description: desc,
+        category: String(fd.get('cat')), country: String(fd.get('country')), city: String(fd.get('city')),
+        budget, images
+      }).select().single());
+      await loadAll();
       toast('تم نشر طلبك');
       go('#/request/' + r.id);
     },
-    offer(f, fd) {
+    async offer(f, fd) {
       const u = me();
       if (u.role !== 'merchant') return toast('إرسال العروض للتجار فقط');
       const rid = String(fd.get('requestId'));
@@ -863,63 +844,55 @@
       const note = String(fd.get('note') || '').trim().slice(0, 300);
       const existing = S.offers.find(o => o.requestId === rid && o.merchantId === u.id && o.status === 'active');
       if (existing) {
-        existing.price = price;
-        existing.note = note;
-        existing.updatedAt = Date.now();
+        check(await sb.from('offers').update({ price, note }).eq('id', existing.id));
         toast('تم تعديل عرضك');
       } else {
-        S.offers.push({ id: uid(), requestId: rid, merchantId: u.id, price, note, status: 'active', createdAt: Date.now() });
-        notify(r.userId, `وصلك عرض جديد على طلب: ${r.title}`);
+        check(await sb.from('offers').insert({ request_id: rid, merchant_id: u.id, price, note }));
         toast('تم إرسال عرضك');
       }
-      save('offers', 'notes').then(route);
+      await loadAll();
+      route();
     },
-    msg(f, fd) {
+    async msg(f, fd) {
       const u = me();
       const text = String(fd.get('text') || '').trim();
       const rid = String(fd.get('requestId'));
       const mid = String(fd.get('merchantId'));
-      const r = S.requests.find(x => x.id === rid);
-      if (!r || !text) return;
+      if (!text) return;
       if (text.length > 500) return toast('الرسالة طويلة جداً');
-      const isOwner = u.id === r.userId;
-      if (!isOwner && u.id !== mid) return;
-      S.msgs.push({ id: uid(), requestId: rid, merchantId: mid, fromId: u.id, text, createdAt: Date.now() });
-      notify(isOwner ? mid : r.userId, `رسالة جديدة بخصوص: ${r.title}`);
-      save('msgs', 'notes').then(route);
+      check(await sb.from('messages').insert({ request_id: rid, merchant_id: mid, sender_id: u.id, body: text }));
+      await loadAll();
+      route();
     },
-    review(f, fd) {
+    async review(f, fd) {
       const u = me();
       if (u.role !== 'user') return toast('التقييم للعملاء فقط');
       const mid = String(fd.get('merchantId'));
       const stars = Number(fd.get('stars'));
       const text = String(fd.get('text') || '').trim().slice(0, 400);
       if (!(stars >= 1 && stars <= 5)) return toast('اختر من 1 إلى 5 نجوم');
-      const eligible = S.offers.some(o => {
-        const r = S.requests.find(x => x.id === o.requestId);
-        return o.merchantId === mid && o.status === 'accepted' && r && r.userId === u.id;
-      });
-      if (!eligible) return toast('يمكن التقييم بعد قبول عرض من هذا التاجر');
-      const ex = S.reviews.find(v => v.merchantId === mid && v.userId === u.id);
-      if (ex) Object.assign(ex, { stars, text, updatedAt: Date.now() });
-      else S.reviews.push({ id: uid(), merchantId: mid, userId: u.id, stars, text, createdAt: Date.now() });
-      save('reviews').then(() => { toast('شكراً على تقييمك'); route(); });
+      check(await sb.from('reviews').upsert({ merchant_id: mid, user_id: u.id, stars, body: text }, { onConflict: 'merchant_id,user_id' }));
+      toast('شكراً على تقييمك');
+      await loadAll();
+      route();
     },
     async profile(f, fd) {
       const u = me();
       const name = String(fd.get('name') || '').trim();
       if (name.length < 2) return toast('الاسم قصير جداً');
-      u.name = name.slice(0, 40);
+      const payload = { name: name.slice(0, 40) };
       if (u.role === 'merchant') {
-        u.shop = String(fd.get('shop') || '').trim().slice(0, 80);
-        u.shopDesc = String(fd.get('shopDesc') || '').trim().slice(0, 400);
-        u.cats = fd.getAll('cats').filter(c => CATS.includes(c));
+        payload.shop = String(fd.get('shop') || '').trim().slice(0, 80);
+        payload.shop_desc = String(fd.get('shopDesc') || '').trim().slice(0, 400);
+        payload.cats = fd.getAll('cats').filter(c => CATS.includes(c));
         const img = fd.get('shopImg');
         if (img && img.size) {
-          try { u.shopImg = await compress(img); } catch (e) { toast(e.message); }
+          try { payload.shop_img = await compress(img); } catch (e) { toast(e.message); }
         }
       }
-      await save('users');
+      check(await sb.from('profiles').update(payload).eq('id', u.id));
+      await loadMe();
+      await loadAll();
       toast('تم حفظ التعديلات');
       route();
     },
@@ -962,10 +935,17 @@
 
   window.addEventListener('hashchange', route);
 
-  load().then(() => {
+  /* ---------- البدء ---------- */
+  async function boot() {
+    if (!C.SUPABASE_URL || !C.SUPABASE_ANON_KEY) throw new Error('إعدادات Supabase ناقصة في config.js');
+    applyTheme();
+    await loadMe();
+    await loadAll();
     if (!location.hash) location.hash = '#/splash';
     else route();
-  }).catch(err => {
-    $('#app').innerHTML = `<section class="center stack-lg"><h1>تعذر فتح التطبيق</h1><p>${esc(err.message)}</p><p class="note">تأكد أن متصفحك يدعم IndexedDB ولا يعمل في وضع التصفح الخاص.</p></section>`;
+  }
+
+  boot().catch(err => {
+    $('#app').innerHTML = `<section class="center stack-lg"><h1>تعذر الاتصال</h1><p>${esc(err.message)}</p><p class="note">تأكد من الاتصال بالإنترنت، ومن تشغيل ملف schema في Supabase.</p></section>`;
   });
 })();
