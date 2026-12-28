@@ -8,8 +8,8 @@ window.DAWWERLI_CONFIG = {
   APP_NAME: 'دَوّرلي',
   SLOGAN: 'اطلب اللي تحتاجه، وخلي العروض تجيك',
 
-  SUPABASE_URL: '',
-  SUPABASE_ANON_KEY: '',
+  SUPABASE_URL: 'https://iyukrbsdogctostrmhhs.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_nA6knYPd6oo_V8C5kHhWDw_RxWJOSeK',
 
   CATEGORIES: [
     'هواتف وإلكترونيات',
