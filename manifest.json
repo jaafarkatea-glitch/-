@@ -1,0 +1,23 @@
+{
+  "id": "/-/",
+  "name": "DAWWERLI - دَوّرلي",
+  "short_name": "دَوّرلي",
+  "description": "DAWWERLI: Arabic marketplace for requests and offers. اطلب اللي تحتاجه، وخلي العروض تجيك",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F7F4EE",
+  "theme_color": "#17594A",
+  "categories": ["shopping", "business"],
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
